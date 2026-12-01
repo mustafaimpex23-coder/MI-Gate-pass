@@ -38,6 +38,8 @@ textarea{resize:vertical;min-height:56px}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
 button{font:600 15px "Open Sans",sans-serif;border-radius:8px;border:1px solid var(--line);background:#fff;color:var(--ink);padding:10px 14px;min-height:44px;cursor:pointer}
 button.main{background:var(--band);border-color:var(--band);color:#fff}
+button.share{background:#1f8f4e;border-color:#1f8f4e;color:#fff}
+.note{margin:0 0 10px;font-size:14px;font-weight:600;color:var(--ok)}.note.err{color:var(--err)}
 button.link{border:0;background:none;color:var(--pen);padding:6px;min-height:0;text-decoration:underline}
 .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center}
 .items{width:100%;border-collapse:collapse;font-size:14px}
@@ -168,9 +170,11 @@ pre{white-space:pre-wrap;font-size:12px;background:#f5f5f3;padding:10px;border-r
     <div class="row" style="margin:0">
       <label style="display:flex;gap:6px;align-items:center;margin:0;font-weight:500;color:var(--ink)"><input type="checkbox" id="twoCopies" style="width:auto" checked> 2 copies on one A4</label>
       <button id="printBtn" type="button">Print</button>
-      <button class="main" id="pdfBtn" type="button">Save &amp; download PDF</button>
+      <button class="main" id="pdfBtn" type="button">Save as PDF</button>
+      <button class="share" id="shareBtn" type="button" hidden>Share PDF (WhatsApp…)</button>
     </div>
   </div>
+  <p id="pdfNote" class="note" hidden></p>
   <div id="preview"></div>
 </section>
 </main>
@@ -642,7 +646,13 @@ function passHTML(copy){
     <div class="foot"><svg width="12" height="16" viewBox="0 0 12 16" aria-hidden="true"><path fill="#fff" d="M6 0a6 6 0 0 0-6 6c0 4.5 6 10 6 10s6-5.5 6-10a6 6 0 0 0-6-6zm0 8.5A2.5 2.5 0 1 1 6 3.5a2.5 2.5 0 0 1 0 5z"/></svg>${esc(settings.coAddr)}</div>
   </div>`;
 }
-function render(){ $('preview').innerHTML = passHTML(''); }
+let lastPdf = null;
+function render(){
+  $('preview').innerHTML = passHTML('');
+  // any edit makes the last PDF out of date, so it has to be saved again before sharing
+  if (lastPdf) { lastPdf = null; $('shareBtn').hidden = true; $('pdfNote').hidden = true; }
+}
+function note(msg, err){ const n = $('pdfNote'); n.textContent = msg; n.className = 'note' + (err ? ' err' : ''); n.hidden = !msg; }
 
 /* ---------- save, print, history ---------- */
 let saved = store.get('history', []);
@@ -699,14 +709,30 @@ $('pdfBtn').addEventListener('click', async () => {
     const name = `Gate Pass ${info.no || ''} ${info.party || ''}`.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim() + '.pdf';
     const blob = doc.output('blob');
     if (downloads) {
-      try { await downloads.save({ filename: name, data: blob }); status('PDF saved. Open it and print.', 'ok'); }
-      catch (e) { status(e && e.code === 'declined' ? 'Download cancelled.' : 'Could not save the PDF here. Try the Print button.', 'err'); }
+      try { await downloads.save({ filename: name, data: blob }); } catch (e) {}
     } else {
       const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
-      status('PDF downloaded. Open it and print.', 'ok');
     }
-  } catch (e) { console.error(e); status('Could not make the PDF: ' + (e.message || e), 'err'); }
+    lastPdf = { blob, name, no: info.no, party: info.party };
+    $('shareBtn').hidden = false;
+    note('PDF saved: ' + name + '. Tap "Share PDF" to send it on WhatsApp.');
+    status('PDF saved. You can print it or share it.', 'ok');
+  } catch (e) { console.error(e); note('Could not make the PDF: ' + (e.message || e), true); }
   btn.disabled = false; btn.textContent = label;
+});
+
+$('shareBtn').addEventListener('click', async () => {
+  if (!lastPdf) return;
+  const file = new File([lastPdf.blob], lastPdf.name, { type: 'application/pdf' });
+  const text = `Gate Pass ${lastPdf.no || ''} – ${lastPdf.party || ''}`.trim();
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: text, text }); note('Shared.'); }
+    catch (e) { if (e.name !== 'AbortError') note('Sharing did not work: ' + e.message, true); }
+  } else {
+    // this browser cannot hand files to other apps: open WhatsApp so the downloaded PDF can be attached
+    note('This browser cannot share files directly. The PDF is in your Downloads: attach it in the WhatsApp window that just opened.', true);
+    window.open('https://web.whatsapp.com/', '_blank');
+  }
 });
 
 /* ---------- reading the PO ---------- */
