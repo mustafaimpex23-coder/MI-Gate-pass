@@ -168,10 +168,10 @@ pre{white-space:pre-wrap;font-size:12px;background:#f5f5f3;padding:10px;border-r
   <div class="previewhead">
     <p>Live preview (pad size A5)</p>
     <div class="row" style="margin:0">
-      <label style="display:flex;gap:6px;align-items:center;margin:0;font-weight:500;color:var(--ink)"><input type="checkbox" id="twoCopies" style="width:auto" checked> 2 copies on one A4</label>
+      <label style="display:flex;gap:6px;align-items:center;margin:0;font-weight:500;color:var(--ink)"><input type="checkbox" id="twoCopies" style="width:auto" checked> Office + party copy</label>
       <button id="printBtn" type="button">Print</button>
       <button class="main" id="pdfBtn" type="button">Save as PDF</button>
-      <button class="share" id="shareBtn" type="button" hidden>Share PDF (WhatsApp…)</button>
+      <span id="shareBox" class="row" style="margin:0" hidden></span>
     </div>
   </div>
   <p id="pdfNote" class="note" hidden></p>
@@ -365,6 +365,7 @@ const POParser = (() => {
       const toks = (r.words ? r.words.map(w => clean(w.t)) : rowText(r).split(/\s+/))
         .map(t => t.replace(/^[|‘’'`"]+|[|‘’'`"!]+$/g, '')).filter(t => t && !JUNK.test(t));
       if (!toks.length) continue;
+      for (let j = toks.length - 2; j >= 0; j--) if (/^\d[\d,]*$/.test(toks[j]) && /^0{3,4}$/.test(toks[j + 1])) toks.splice(j, 2, toks[j] + '.' + toks[j + 1]);
       const nnum = toks.filter(t => NUM.test(t)).length;
       if (CODE.test(toks[0]) && nnum >= 2) {
         let i = 1, dmnd = '';
@@ -377,7 +378,16 @@ const POParser = (() => {
         const before = toks.slice(i, qi).map(fixWord);
         let unit = '';
         if (before.length > 1 && UNIT.test(before[before.length - 1])) unit = before.pop();
-        cur = { code: toks[0], dmnd, desc: before.join(' '), unit, qty: fixQty(toks[qi]), _row: toks.join(' ') };
+        let qty = fixQty(toks[qi]);
+        // cross-check with the PO's own maths: quantity = amount / rate (rate has 4 decimals, amount 2)
+        const val = t => parseFloat(String(t).replace(/,/g, ''));
+        const ri = toks.findIndex((t, ix) => ix > qi && /^\d[\d,]*\.\d{4}$/.test(t));
+        const ai = ri > 0 ? toks.findIndex((t, ix) => ix > ri && /^\d[\d,]*\.\d{2}$/.test(t)) : -1;
+        if (ri > 0 && ai > 0 && val(toks[ri]) > 0) {
+          const q = val(toks[ai]) / val(toks[ri]), rq = Math.round(q);
+          if (rq > 0 && Math.abs(q - rq) < 0.02 && String(rq) !== qty.replace(/,/g, '')) qty = String(rq);
+        }
+        cur = { code: toks[0], dmnd, desc: before.join(' '), unit, qty, _row: toks.join(' ') };
         items.push(cur);
       } else if (cur) {
         if (isStop(r) || ENDROW.test(toks.join(' '))) break;
@@ -387,6 +397,8 @@ const POParser = (() => {
         cur.desc = clean(cur.desc + ' ' + t.map(fixWord).join(' '));
       }
     }
+    const pm = items.filter(it => /^PM-/.test(it.code)).length;
+    items.forEach(it => { const m = it.code.match(/^P[MN]?-?(\d{3,5})$/i); if (pm && m) it.code = 'PM-' + m[1]; });
     return items.filter(it => it.qty);
   }
 
@@ -454,6 +466,10 @@ const POParser = (() => {
     const tries = [
       l => new RegExp('\\b(?:P\\.?\\s?O\\.?|Purchase\\s*Order|Order)\\s*Date\\s*[:.\\-]?\\s*' + D, 'i').exec(l),
       l => new RegExp('\\bDated\\s*[:.\\-]?\\s*' + D, 'i').exec(l),
+      l => { const m = /\bDated\s*[:.;]?\s*(\d[\d\-.\/]{4,9}\d)\b/i.exec(l); if (!m) return null;
+             const g = m[1].replace(/\D/g, ''); if (!/^\d{6}$|^\d{8}$/.test(g)) return null;
+             const dd = +g.slice(0, 2), mm = +g.slice(2, 4); if (dd < 1 || dd > 31 || mm < 1 || mm > 12) return null;
+             return [m[0], g.slice(0, 2) + '-' + g.slice(2, 4) + '-' + g.slice(4)]; },
       l => !SKIP.test(l) && /\b(?:Dat\w{0,2}|Da\w?d|Dt)\s*[:.;]\s*(\d{1,2}[-.\/]\d{1,2}[-.\/]\d{2,4}|\d{6})\b/i.exec(l),
       l => !SKIP.test(l) && new RegExp('\\bDate\\s*[:.\\-]?\\s*' + D, 'i').exec(l),
       l => !SKIP.test(l) && DATE.exec(l),
@@ -548,11 +564,14 @@ const POParser = (() => {
     });
     // a unit the scan missed takes the unit used by the other items
     const units = items.map(it => it.unit).filter(Boolean);
-    const common = units.sort((a, b) => units.filter(u => u === b).length - units.filter(u => u === a).length)[0] || '';
+    const common = units.sort((a, b) => units.filter(u => u === b).length - units.filter(u => u === a).length)[0] || (items.some(it => it.code) ? 'pcs' : '');
     items.forEach(it => { if (!it.unit) it.unit = common; });
     const dm = [...new Set(items.map(it => it.dmnd).filter(Boolean))];
+    const totLine = lines.find(l => /total\s*value/i.test(l)) || '';
+    const tq = totLine.match(/\b(\d[\d,]*)\.\d{3}\b/);
     return {
       orderRef: grab(/\bremarks?\s*[:\-]\s*(.+)/i), carrier: grab(/\b(carrier|transporter|vehicle\s*no\.?)\s*[:\-]?\s+(.+)/i),
+      poTotal: tq ? tq[1].replace(/,/g, '') : '',
       delivery: grab(/\bdelivery\s*date\s*[:\-]?\s+(.+)/i), demand: dm.join(', '),
       party: (party.name || '').replace(/-\s+(?=\d)/g, '-'), address: findAddress(lines, party), poNo: findPO(lines), poDate: findDate(lines),
       items, headerFound, text: lines.join('\n'),
@@ -650,7 +669,7 @@ let lastPdf = null;
 function render(){
   $('preview').innerHTML = passHTML('');
   // any edit makes the last PDF out of date, so it has to be saved again before sharing
-  if (lastPdf) { lastPdf = null; $('shareBtn').hidden = true; $('pdfNote').hidden = true; }
+  if (lastPdf) { lastPdf = null; $('shareBox').hidden = true; $('shareBox').innerHTML = ''; $('pdfNote').hidden = true; }
 }
 function note(msg, err){ const n = $('pdfNote'); n.textContent = msg; n.className = 'note' + (err ? ' err' : ''); n.hidden = !msg; }
 
@@ -683,54 +702,60 @@ $('printBtn').addEventListener('click', () => { savePass(); setTimeout(() => { t
 
 let downloads = null;
 if (window.claude && claude.use) claude.use('downloads').then(d => { downloads = d; }).catch(() => {});
+// one A5 PDF per copy, so the office copy and the party copy are separate files
+async function passPdf(copy){
+  const stage = document.createElement('div');
+  stage.style.cssText = 'position:fixed;left:-10000px;top:0';
+  stage.innerHTML = passHTML(copy);
+  document.body.appendChild(stage);
+  const gp = stage.querySelector('.gp');
+  gp.style.cssText = 'width:559px;min-height:794px;max-width:none;margin:0;box-shadow:none;aspect-ratio:auto';
+  try { await document.fonts.ready; } catch (e) {}
+  const c = await html2canvas(gp, { scale: 2.5, backgroundColor: '#ffffff', logging: false });
+  stage.remove();
+  const doc = new window.jspdf.jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a5' });
+  const w = Math.min(148, 210 * c.width / c.height);  // a long combined pass is shrunk to fit, never cut off
+  doc.addImage(c.toDataURL('image/jpeg', 0.92), 'JPEG', (148 - w) / 2, 0, w, 210);
+  return doc.output('blob');
+}
+function saveBlob(blob, name){
+  if (downloads) return downloads.save({ filename: name, data: blob }).catch(() => {});
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+}
 $('pdfBtn').addEventListener('click', async () => {
   const btn = $('pdfBtn'); btn.disabled = true; const label = btn.textContent; btn.textContent = 'Making PDF…';
   try {
     const info = savePass();
     await lib('out');
-    // draw each copy at A5 size off-screen, then place them on the page
-    const stage = document.createElement('div');
-    stage.style.cssText = 'position:fixed;left:-10000px;top:0;display:flex';
-    stage.innerHTML = $('printArea').innerHTML;
-    document.body.appendChild(stage);
-    stage.querySelectorAll('.gp').forEach(g => { g.style.cssText = 'width:559px;min-height:794px;max-width:none;margin:0;box-shadow:none;aspect-ratio:auto;flex:none'; });
-    try { await document.fonts.ready; } catch (e) {}
-    const { jsPDF } = window.jspdf;
-    const doc = info.two ? new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' }) : new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a5' });
-    const gps = [...stage.querySelectorAll('.gp')];
-    for (let i = 0; i < gps.length; i++) {
-      const c = await html2canvas(gps[i], { scale: 2.5, backgroundColor: '#ffffff', logging: false });
-      // a long combined pass is shrunk to fit the page instead of being cut off
-      const w = Math.min(148.5, 210 * c.width / c.height);
-      doc.addImage(c.toDataURL('image/jpeg', 0.92), 'JPEG', i * 148.5 + (148.5 - w) / 2, 0, w, 210);
+    const base = `Gate Pass ${info.no || ''} ${info.party || ''}`.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const copies = info.two ? [['PARTY COPY', 'Party Copy'], ['OFFICE COPY', 'Office Copy']] : [['', '']];
+    const pdfs = [];
+    for (const [stamp, title] of copies) {
+      const blob = await passPdf(stamp);
+      const name = base + (title ? ' - ' + title : '') + '.pdf';
+      pdfs.push({ blob, name, title, no: info.no, party: info.party });
+      await saveBlob(blob, name);
+      await new Promise(r => setTimeout(r, 400));
     }
-    if (info.two) { doc.setLineDashPattern([2, 2], 0); doc.setDrawColor(150); doc.line(148.5, 0, 148.5, 210); }
-    stage.remove();
-    const name = `Gate Pass ${info.no || ''} ${info.party || ''}`.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim() + '.pdf';
-    const blob = doc.output('blob');
-    if (downloads) {
-      try { await downloads.save({ filename: name, data: blob }); } catch (e) {}
-    } else {
-      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
-    }
-    lastPdf = { blob, name, no: info.no, party: info.party };
-    $('shareBtn').hidden = false;
-    note('PDF saved: ' + name + '. Tap "Share PDF" to send it on WhatsApp.');
+    lastPdf = pdfs;
+    $('shareBox').innerHTML = pdfs.map((p, i) => `<button class="share" type="button" data-share="${i}">Share ${esc(p.title || 'PDF')}</button>`).join('');
+    $('shareBox').hidden = false;
+    note(pdfs.length > 1 ? 'Saved 2 PDFs: party copy and office copy. Tap "Share Party Copy" to send it on WhatsApp.' : 'PDF saved: ' + pdfs[0].name + '. Tap "Share PDF" to send it on WhatsApp.');
     status('PDF saved. You can print it or share it.', 'ok');
   } catch (e) { console.error(e); note('Could not make the PDF: ' + (e.message || e), true); }
   btn.disabled = false; btn.textContent = label;
 });
-
-$('shareBtn').addEventListener('click', async () => {
-  if (!lastPdf) return;
-  const file = new File([lastPdf.blob], lastPdf.name, { type: 'application/pdf' });
-  const text = `Gate Pass ${lastPdf.no || ''} – ${lastPdf.party || ''}`.trim();
+$('shareBox').addEventListener('click', async e => {
+  const b = e.target.closest('[data-share]'); if (!b || !lastPdf) return;
+  const pdf = lastPdf[+b.dataset.share];
+  const file = new File([pdf.blob], pdf.name, { type: 'application/pdf' });
+  const text = `Gate Pass ${pdf.no || ''} – ${pdf.party || ''}`.trim();
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: text, text }); note('Shared.'); }
-    catch (e) { if (e.name !== 'AbortError') note('Sharing did not work: ' + e.message, true); }
+    try { await navigator.share({ files: [file], title: text, text }); note('Shared: ' + pdf.name); }
+    catch (err) { if (err.name !== 'AbortError') note('Sharing did not work: ' + err.message, true); }
   } else {
     // this browser cannot hand files to other apps: open WhatsApp so the downloaded PDF can be attached
-    note('This browser cannot share files directly. The PDF is in your Downloads: attach it in the WhatsApp window that just opened.', true);
+    note('This browser cannot share files directly. ' + pdf.name + ' is in your Downloads: attach it in the WhatsApp window that just opened.', true);
     window.open('https://web.whatsapp.com/', '_blank');
   }
 });
@@ -793,15 +818,8 @@ async function ocr(image, label){
       if (m.status === 'recognizing text') status(`Reading ${ocrLabel}… ${Math.round(m.progress * 100)}%`, '', Math.round(m.progress * 100));
     }});
   }
-  // small photos/screenshots are enlarged first: the reader is far more accurate on bigger text
   if (!(image instanceof HTMLCanvasElement)) {
-    try {
-      const bmp = await createImageBitmap(image);
-      const k = Math.min(3, Math.max(1, 2600 / bmp.width));
-      const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
-      const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(bmp, 0, 0, c.width, c.height);
-      image = c;
-    } catch (e) {}
+    try { image = cleanPhoto(await createImageBitmap(image)); } catch (e) { console.error(e); }
   }
   const { data } = await ocrWorker.recognize(image);
   const rows = [];
@@ -818,6 +836,71 @@ async function ocr(image, label){
   }
   if (!rows.length && data.text) return POParser.rowsFromText(data.text);
   return rows;
+}
+
+
+/* ---------- photo cleanup before reading: crop to the paper, straighten, even out light ---------- */
+function cleanPhoto(bmp){
+  const W0 = bmp.width, H0 = bmp.height;
+  // 1. small grey copy to find the paper and the tilt
+  const s = Math.min(1, 900 / Math.max(W0, H0)), sw = Math.round(W0 * s), sh = Math.round(H0 * s);
+  const sc = document.createElement('canvas'); sc.width = sw; sc.height = sh;
+  const sg = sc.getContext('2d', { willReadFrequently: true }); sg.drawImage(bmp, 0, 0, sw, sh);
+  const sd = sg.getImageData(0, 0, sw, sh).data, grey = new Float32Array(sw * sh);
+  for (let i = 0; i < sw * sh; i++) grey[i] = sd[i*4] * .299 + sd[i*4+1] * .587 + sd[i*4+2] * .114;
+  const sorted = Float32Array.from(grey).sort(), p95 = sorted[Math.floor(sorted.length * .95)];
+  const bright = p95 * .72;
+  const rowOk = [], colCount = new Array(sw).fill(0);
+  for (let y = 0; y < sh; y++) { let n = 0; for (let x = 0; x < sw; x++) if (grey[y*sw+x] > bright) { n++; colCount[x]++; } rowOk.push(n > sw * .35); }
+  let y0 = rowOk.indexOf(true), y1 = rowOk.lastIndexOf(true);
+  const rows = Math.max(1, y1 - y0);
+  let x0 = colCount.findIndex(c => c > rows * .35), x1 = sw - 1 - [...colCount].reverse().findIndex(c => c > rows * .35);
+  if (y0 < 0 || x0 < 0 || x1 - x0 < sw * .3 || y1 - y0 < sh * .3) { x0 = 0; y0 = 0; x1 = sw - 1; y1 = sh - 1; }
+  // 2. tilt: the angle at which text lines line up best
+  const pts = [];
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (grey[y*sw+x] < p95 * .55) pts.push(x, y);
+  let best = 0, bestScore = -1;
+  for (let a = -5; a <= 5.001; a += .25) {
+    const t = Math.tan(a * Math.PI / 180), hist = new Float32Array(sh * 2 + 10);
+    for (let i = 0; i < pts.length; i += 2) { const yy = Math.round(pts[i+1] - pts[i] * t + sh / 2); if (yy >= 0 && yy < hist.length) hist[yy]++; }
+    let sc2 = 0; for (const v of hist) sc2 += v * v;
+    if (sc2 > bestScore) { bestScore = sc2; best = a; }
+  }
+  // 3. full-size crop, straightened and enlarged so the text is big enough to read
+  const cx0 = x0 / s, cy0 = y0 / s, cw = (x1 - x0 + 1) / s, ch = (y1 - y0 + 1) / s;
+  const k = Math.min(3, Math.max(1, 2600 / cw));
+  const out = document.createElement('canvas'); out.width = Math.round(cw * k); out.height = Math.round(ch * k);
+  const g = out.getContext('2d', { willReadFrequently: true });
+  g.fillStyle = '#fff'; g.fillRect(0, 0, out.width, out.height); g.imageSmoothingQuality = 'high';
+  g.translate(out.width / 2, out.height / 2); g.rotate(-best * Math.PI / 180); g.scale(k, k);
+  g.drawImage(bmp, cx0, cy0, cw, ch, -cw / 2, -ch / 2, cw, ch);
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  // 4. even out shadows: divide by the local paper brightness, then stretch the contrast
+  const W = out.width, H = out.height, img = g.getImageData(0, 0, W, H), d = img.data;
+  const bw = Math.max(8, Math.round(W / 40)), bh = Math.max(8, Math.round(H / 40));
+  const bc = document.createElement('canvas'); bc.width = bw; bc.height = bh;
+  const bg = bc.getContext('2d', { willReadFrequently: true }); bg.drawImage(out, 0, 0, bw, bh);
+  const bd = bg.getImageData(0, 0, bw, bh).data, small = new Float32Array(bw * bh);
+  for (let i = 0; i < bw * bh; i++) small[i] = bd[i*4] * .299 + bd[i*4+1] * .587 + bd[i*4+2] * .114;
+  const paper = new Float32Array(bw * bh);  // local maximum = the paper, not the ink
+  for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) {
+    let m = 0; for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { const yy = y + dy, xx = x + dx; if (yy >= 0 && yy < bh && xx >= 0 && xx < bw) m = Math.max(m, small[yy*bw+xx]); }
+    paper[y*bw+x] = Math.max(m, 40);
+  }
+  for (let y = 0; y < H; y++) {
+    const fy = Math.min(bh - 1.001, Math.max(0, y / H * bh - .5)), iy = Math.floor(fy), ty = fy - iy;
+    for (let x = 0; x < W; x++) {
+      const fx = Math.min(bw - 1.001, Math.max(0, x / W * bw - .5)), ix = Math.floor(fx), tx = fx - ix;
+      const pb = (paper[iy*bw+ix] * (1-tx) + paper[iy*bw+ix+1] * tx) * (1-ty) + (paper[(iy+1)*bw+ix] * (1-tx) + paper[(iy+1)*bw+ix+1] * tx) * ty;
+      const i = (y * W + x) * 4, v = d[i] * .299 + d[i+1] * .587 + d[i+2] * .114;
+      let n = v / pb;                       // 1 = clean paper, lower = ink
+      n = Math.max(0, Math.min(1, (n - .35) / .55));
+      const o = 255 * n;
+      d[i] = d[i+1] = d[i+2] = o;
+    }
+  }
+  g.putImageData(img, 0, 0);
+  return out;
 }
 
 async function readPdf(file){
@@ -928,7 +1011,14 @@ function apply(results, append){
   if (parties.length > 1) warn.push(`These POs are from different parties (${parties.join(' / ')}). Check the party name.`);
   if (noItems.length) warn.push(`No items found in: ${noItems.join(', ')}. Please type them in.`);
   if (!$('party').value) warn.push('Please fill in the party name.');
-  status(msg + (warn.length ? ' ' + warn.join(' ') : ' Check it, then download the PDF.'), warn.length ? 'err' : 'ok');
+  // compare with the "Total Value" quantity printed on each PO
+  results.forEach(r => {
+    if (!r.poTotal || !r.items.length) return;
+    const sum = r.items.reduce((n, it) => n + (parseFloat(String(it.qty).replace(/,/g, '')) || 0), 0);
+    if (Math.abs(sum - +r.poTotal) > 0.001) warn.push(`PO ${r.poNo || r.file}: items add up to ${sum} but the PO total is ${r.poTotal}. Please check the quantities.`);
+  });
+  const totalsOk = results.filter(r => r.poTotal).length && !warn.some(w => w.includes('PO total'));
+  status(msg + (totalsOk ? ' Quantities match the PO total ✓.' : '') + (warn.length ? ' ' + warn.join(' ') : ' Check it, then save the PDF.'), warn.length ? 'err' : 'ok');
 }
 
 const drop = $('drop');
