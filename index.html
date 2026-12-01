@@ -341,7 +341,7 @@ const POParser = (() => {
       const codeOK = hasCode && /^[A-Z]{0,6}[-\s]?\d{2,}[A-Z0-9\-]*$/i.test(code);
       if (codeOK || /^\d/.test(qty)) {
         const q = splitQty(qty);
-        cur = { code: codeOK ? code : '', dmnd: (g('dmnd').match(/\d+/) || [''])[0], desc: g('desc'), qty: fixQty(q.qty), unit: fixWord(g('unit') || q.unit) };
+        cur = { _row: rowText(r), code: codeOK ? code : '', dmnd: (g('dmnd').match(/\d+/) || [''])[0], desc: g('desc'), qty: fixQty(q.qty), unit: fixWord(g('unit') || q.unit) };
         items.push(cur);
       } else if (cur && g('desc')) {
         cur.desc = clean(cur.desc + ' ' + g('desc'));
@@ -371,7 +371,7 @@ const POParser = (() => {
           if (NUM.test(t) && (unit || /[.,]/.test(t))) { qty = t; break; }
           if (!unit) desc.push(t);
         }
-        cur = { code: toks[0], dmnd, desc: desc.join(' '), unit, qty: fixQty(qty) };
+        cur = { code: toks[0], dmnd, desc: desc.join(' '), unit, qty: fixQty(qty), _row: toks.join(' ') };
         items.push(cur);
       } else if (cur) {
         if (isStop(r)) break;
@@ -413,7 +413,7 @@ const POParser = (() => {
         if (!it || (l.qty && !it.qty) || (!it.desc && l.desc)) it = l;
       }
       if (!/[a-z]/i.test(it.desc)) it.desc = '';
-      if (it.desc && it.qty) { it.qty = fixQty(it.qty) || it.qty; items.push(it); lastWasItem = true; continue; }
+      if (it.desc && it.qty) { it.qty = fixQty(it.qty) || it.qty; it._row = txt; items.push(it); lastWasItem = true; continue; }
       if (it.desc && !it.qty && !digits(txt.replace(/\d+\s*(x|\*)\s*\d+/gi, '')) || (it.desc && !it.qty && hk)) {
         if (items.length && lastWasItem && it.desc.length < 90 && !/:/.test(it.desc)) { items[items.length - 1].desc += ' ' + it.desc; continue; }
       }
@@ -501,12 +501,40 @@ const POParser = (() => {
     return out.join(', ');
   }
 
+  function qtyByMath(row, cur) {
+    const nums = String(row || '').split(/\s+/).map(t => t.replace(/^[|‘’'`"(]+|[|‘’'`"!)]+$/g, ''))
+      .filter(t => NUM.test(t)).map(t => ({ t, v: parseFloat(t.replace(/[^\d.]/g, '')) })).filter(o => o.v > 0);
+    for (let i = 0; i < nums.length; i++) for (let j = i + 1; j < nums.length; j++) {
+      if (nums[i].v === 1 || nums[j].v === 1) continue;
+      const prod = nums[i].v * nums[j].v;
+      if (!nums.some((o, k) => k !== i && k !== j && Math.abs(o.v - prod) <= Math.max(1, o.v * 0.005))) continue;
+      const a = nums[i], b = nums[j], c = parseFloat(String(cur || '').replace(/[^\d.]/g, ''));
+      if (c === a.v || c === b.v) return cur; // the quantity column already gave one of the two
+      const whole = o => !/\.\d*[1-9]/.test(o.t) && !/\.\d{2}$/.test(o.t);
+      if (whole(a) !== whole(b)) return fixQty(whole(a) ? a.t : b.t);
+      return fixQty(a.t);
+    }
+    return '';
+  }
+
   function parse(rows) {
     rows = rows.filter(r => r && r.cells && r.cells.length);
     const lines = rows.map(rowText).filter(l => clean(l));
     const party = findParty(lines);
     const { items, headerFound } = extractItems(rows);
     const grab = re => { for (const l of lines) { const m = l.match(re); if (m) { const v = cutAt(m[m.length - 1]); if (v) return v; } } return ''; };
+    // never carry prices or amounts onto a gate pass: drop money-looking numbers from descriptions
+    const MONEY = /^(?:rs\.?|pkr)?\(?\d{1,3}(?:,\d{3})+(?:\.\d+)?\)?$|^\d+\.\d{2,4}$|^(?:rs\.?|pkr)\d+$/i;
+    items.forEach(it => {
+      it.desc = clean(it.desc.split(' ').filter(t => !MONEY.test(t.replace(/[|!]/g, ''))).join(' ').replace(/\b(rs\.?|pkr|amount|rate|price)\s*[:=]?\s*$/i, ''));
+      if (it.qty && MONEY.test(it.qty) && /\.\d{2,}$/.test(it.qty) && !/\.0+$/.test(it.qty)) it.qty = '';
+    });
+    // quantity x rate = amount: the number that multiplies into the amount is the quantity
+    items.forEach(it => {
+      const q = qtyByMath(it._row, it.qty);
+      if (q) it.qty = q;
+      delete it._row;
+    });
     const dm = [...new Set(items.map(it => it.dmnd).filter(Boolean))];
     return {
       orderRef: grab(/\bremarks?\s*[:\-]\s*(.+)/i), carrier: grab(/\b(carrier|transporter|vehicle\s*no\.?)\s*[:\-]?\s+(.+)/i),
