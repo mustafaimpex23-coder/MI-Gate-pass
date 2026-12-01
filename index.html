@@ -303,7 +303,7 @@ const POParser = (() => {
 
   /* ---- position-based table reader (scans/photos/PDFs with word positions) ---- */
   const JUNK = /^[|‘’'`{}\[\]_~—–\-.:;,/\\]+$/;
-  const fixWord = t => t.replace(/[|‘’`{}]/g, '').replace(/^NIA$/, 'N/A').replace(/^p[ec]s\.?$/i, 'pcs').replace(/^([A-Z]{3,})\.$/, '$1');
+  const fixWord = t => t.replace(/[|‘’`{}]/g, '').replace(/^NIA$/, 'N/A').replace(/^p[ec]{1,2}s\.?$/i, 'pcs').replace(/^([A-Z]{3,})\.$/, '$1');
   const fixQty = q => { q = clean(q).replace(/[^\d.,]/g, ''); return q.replace(/\.0+$/, '').replace(/(\.\d*?)0+$/, '$1'); };
   function headerCols(words) {
     const ws = words.filter(w => !JUNK.test(clean(w.t)));
@@ -352,6 +352,7 @@ const POParser = (() => {
   }
 
   /* ---- item-code anchored reader: rows that start with a code like PM-3001 ---- */
+  const ENDROW = /\b(thousand|hundred|lac|lakh|million|only|total\s*value|amount|remarks|delivery\s*date|bill\s*to|carrier|document)\b/i;
   const CODE = /^[A-Z]{1,6}-?\d{2,}[A-Z0-9\-]*$/;
   const DATEISH = /^\d{1,2}[-.:\/]\d{1,2}[-.:\/]\d{2,4}$/;
   function codeAnchored(rows) {
@@ -362,19 +363,20 @@ const POParser = (() => {
       if (!toks.length) continue;
       const nnum = toks.filter(t => NUM.test(t)).length;
       if (CODE.test(toks[0]) && nnum >= 2) {
-        let i = 1, dmnd = '', unit = '', qty = '';
+        let i = 1, dmnd = '';
         if (/^\d{1,6}$/.test(toks[i] || '')) dmnd = toks[i++];
-        const desc = [];
-        for (; i < toks.length; i++) {
-          const t = fixWord(toks[i]);
-          if (!unit && desc.length && UNIT.test(t)) { unit = t; continue; }
-          if (NUM.test(t) && (unit || /[.,]/.test(t))) { qty = t; break; }
-          if (!unit) desc.push(t);
-        }
-        cur = { code: toks[0], dmnd, desc: desc.join(' '), unit, qty: fixQty(qty), _row: toks.join(' ') };
+        const after = ix => ix >= i;
+        let qi = toks.findIndex((t, ix) => after(ix) && /^\d[\d,]*\.\d{3}$/.test(t));           // quantities are printed like 129.000
+        if (qi < 0) qi = toks.findIndex((t, ix) => ix > i && NUM.test(t) && UNIT.test(fixWord(toks[ix - 1])));
+        if (qi < 0) qi = toks.findIndex((t, ix) => after(ix) && NUM.test(t) && /[.,]/.test(t));
+        if (qi < 0) { cur = null; continue; }
+        const before = toks.slice(i, qi).map(fixWord);
+        let unit = '';
+        if (before.length > 1 && UNIT.test(before[before.length - 1])) unit = before.pop();
+        cur = { code: toks[0], dmnd, desc: before.join(' '), unit, qty: fixQty(toks[qi]), _row: toks.join(' ') };
         items.push(cur);
       } else if (cur) {
-        if (isStop(r)) break;
+        if (isStop(r) || ENDROW.test(toks.join(' '))) break;
         const t = toks.slice();
         if (DATEISH.test(t[0])) t.shift();
         if (t.filter(x => NUM.test(x)).length >= 2) { cur = null; continue; }
@@ -442,12 +444,17 @@ const POParser = (() => {
   }
 
   function findDate(lines) {
+    const D = DATE.source;
+    const six = v => /^\d{6}$/.test(v) ? v.replace(/^(\d\d)(\d\d)(\d\d)$/, '$1-$2-$3') : v;
+    const SKIP = /(issue|stax|s\.?\s*tax\s*no|ntn|phone|tel\b|deliver|due|ship|expiry|valid|dispatch|prepared|corn)/i;
     const tries = [
-      l => new RegExp('\\b(?:P\\.?\\s?O\\.?|Purchase\\s*Order|Order)\\s*Date\\s*[:.\\-]?\\s*' + DATE.source, 'i').exec(l),
-      l => !/(deliver|due|ship|expiry|valid|dispatch)\w*\s*date/i.test(l) && new RegExp('\\bDated?\\s*[:.\\-]?\\s*' + DATE.source, 'i').exec(l),
-      l => !/(deliver|due|ship|expiry|valid|dispatch)/i.test(l) && DATE.exec(l),
+      l => new RegExp('\\b(?:P\\.?\\s?O\\.?|Purchase\\s*Order|Order)\\s*Date\\s*[:.\\-]?\\s*' + D, 'i').exec(l),
+      l => new RegExp('\\bDated\\s*[:.\\-]?\\s*' + D, 'i').exec(l),
+      l => !SKIP.test(l) && /\b(?:Dat\w{0,2}|Da\w?d|Dt)\s*[:.;]\s*(\d{1,2}[-.\/]\d{1,2}[-.\/]\d{2,4}|\d{6})\b/i.exec(l),
+      l => !SKIP.test(l) && new RegExp('\\bDate\\s*[:.\\-]?\\s*' + D, 'i').exec(l),
+      l => !SKIP.test(l) && DATE.exec(l),
     ];
-    for (const t of tries) for (const l of lines) { const m = t(l); if (m) return clean(m[1]); }
+    for (const t of tries) for (const l of lines) { const m = t(l); if (m) return six(clean(m[1])); }
     return '';
   }
 
@@ -535,6 +542,10 @@ const POParser = (() => {
       if (q) it.qty = q;
       delete it._row;
     });
+    // a unit the scan missed takes the unit used by the other items
+    const units = items.map(it => it.unit).filter(Boolean);
+    const common = units.sort((a, b) => units.filter(u => u === b).length - units.filter(u => u === a).length)[0] || '';
+    items.forEach(it => { if (!it.unit) it.unit = common; });
     const dm = [...new Set(items.map(it => it.dmnd).filter(Boolean))];
     return {
       orderRef: grab(/\bremarks?\s*[:\-]\s*(.+)/i), carrier: grab(/\b(carrier|transporter|vehicle\s*no\.?)\s*[:\-]?\s+(.+)/i),
@@ -755,6 +766,16 @@ async function ocr(image, label){
       langPath: J + '@tesseract.js-data/eng@1.0.0/4.0.0_best_int', logger: m => {
       if (m.status === 'recognizing text') status(`Reading ${ocrLabel}… ${Math.round(m.progress * 100)}%`, '', Math.round(m.progress * 100));
     }});
+  }
+  // small photos/screenshots are enlarged first: the reader is far more accurate on bigger text
+  if (!(image instanceof HTMLCanvasElement)) {
+    try {
+      const bmp = await createImageBitmap(image);
+      const k = Math.min(3, Math.max(1, 2600 / bmp.width));
+      const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+      const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(bmp, 0, 0, c.width, c.height);
+      image = c;
+    } catch (e) {}
   }
   const { data } = await ocrWorker.recognize(image);
   const rows = [];
