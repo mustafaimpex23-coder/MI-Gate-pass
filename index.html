@@ -4,6 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Mustafa Impex Gate Pass</title>
+<meta name="theme-color" content="#3b3b3d">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Gate Pass">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;600;700&family=Kalam:wght@400;700&display=swap" rel="stylesheet">
 <style>
@@ -88,6 +96,24 @@ pre{white-space:pre-wrap;font-size:12px;background:#f5f5f3;padding:10px;border-r
 .gp .foot{background:var(--band);color:#fff;text-align:center;font-size:14px;padding:8px 10px;margin-top:6px;display:flex;justify-content:center;align-items:center;gap:6px}
 @media(max-width:600px){.gp{aspect-ratio:auto;min-height:640px}.gp .head{grid-template-columns:1fr}.two{grid-template-columns:1fr}}
 
+/* ---------- login ---------- */
+.login{display:none;position:fixed;inset:0;z-index:50;background:var(--band);place-items:center;padding:20px}
+body.locked .login{display:grid}
+body.locked header,body.locked main{display:none}
+.login form{background:#fff;border-radius:14px;padding:28px 24px;width:min(380px,100%);box-shadow:0 20px 50px rgba(0,0,0,.35)}
+.login .brand{display:flex;align-items:center;justify-content:center;gap:8px;margin-bottom:6px}
+.login .brand svg{height:44px;width:auto}
+.login .brand b{display:block;font-size:24px;font-weight:600;color:#3b3b3d;line-height:1}
+.login .brand i{display:block;font-style:normal;font-size:12px;letter-spacing:.62em;color:#3b3b3d}
+.login h2{text-align:center;margin:6px 0 16px;font-size:15px;letter-spacing:.5px;color:var(--muted)}
+.login button{width:100%;margin-top:16px}
+.login .keep{display:flex;gap:8px;align-items:center;font-weight:500;color:var(--ink);margin-top:12px}
+.login .keep input{width:auto}
+.login .bad{color:var(--err);font-size:14px;font-weight:600;min-height:20px;margin:10px 0 0}
+header .acts{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+header .acts button{min-height:38px;padding:6px 12px;font-size:14px;background:transparent;color:#fff;border-color:rgba(255,255,255,.5)}
+.howto{position:fixed;left:12px;right:12px;bottom:12px;z-index:60;background:#fff;border-radius:12px;padding:16px;box-shadow:0 10px 40px rgba(0,0,0,.35);max-width:460px;margin:auto}
+.howto p{margin:0 0 10px}
 #printArea{display:none}
 @media print{
   body{background:#fff}
@@ -100,10 +126,21 @@ pre{white-space:pre-wrap;font-size:12px;background:#f5f5f3;padding:10px;border-r
 </style>
 <style id="pageSize">@page{size:A5 portrait;margin:0}</style>
 </head>
-<body>
+<body class="locked">
+<div class="login" id="login">
+  <form id="loginForm" autocomplete="on">
+    <div class="brand"><svg viewBox="0 0 100 80" aria-hidden="true"><g fill="#3b3b3d"><polygon points="15,22 2,40 15,58 22,58 9,40 22,22"/><polygon points="85,22 98,40 85,58 78,58 91,40 78,22"/><path d="M25 8h9l16 22 16-22h9v52h-8V22L50 45 33 22v38h-8z"/><circle cx="50" cy="52" r="4.5"/><rect x="46.5" y="59" width="7" height="19"/></g></svg><span><b>Mustafa</b><i>IMPEX</i></span></div>
+    <h2>GATE PASS · LOG IN</h2>
+    <label for="lgUser">Username</label><input id="lgUser" name="username" autocomplete="username" autocapitalize="none" required>
+    <label for="lgPass">Password</label><input id="lgPass" name="password" type="password" autocomplete="current-password" required>
+    <label class="keep"><input type="checkbox" id="lgKeep" checked> Keep me logged in on this device</label>
+    <p class="bad" id="lgBad" role="alert"></p>
+    <button class="main" type="submit">Log in</button>
+  </form>
+</div>
 <header>
   <h1>Gate Pass Maker · Mustafa Impex</h1>
-  <span>Upload a PO → check details → print the gate pass</span>
+  <div class="acts"><button type="button" id="installBtn" hidden>📲 Add to Home Screen</button><button type="button" id="logoutBtn">Log out</button></div>
 </header>
 
 <main>
@@ -180,6 +217,60 @@ pre{white-space:pre-wrap;font-size:12px;background:#f5f5f3;padding:10px;border-r
 </main>
 
 <div id="printArea"></div>
+<div class="howto" id="howto" hidden>
+  <p><b>Add Gate Pass to your Home Screen</b></p>
+  <p id="howtoText"></p>
+  <button type="button" id="howtoOk">OK</button>
+</div>
+<script>
+/* ---------- login and home-screen app ---------- */
+{
+  // username + password are checked against this fingerprint (SHA-256 of "username:password"), not stored as plain text
+  const AUTH = '391b36013d87461be6ca050b457282cae5f23afa17cb22f67097cd2c11a214c4';
+  const KEY = 'mi_gp_auth';
+  const get = s => { try { return s.getItem(KEY); } catch (e) { return null; } };
+  const isIn = () => get(localStorage) === AUTH || get(sessionStorage) === AUTH;
+  const lock = on => document.body.classList.toggle('locked', on);
+  lock(!isIn());
+  async function sha(t){
+    const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t));
+    return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+  }
+  document.getElementById('loginForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const bad = document.getElementById('lgBad'); bad.textContent = '';
+    try {
+      const h = await sha(document.getElementById('lgUser').value.trim().toLowerCase() + ':' + document.getElementById('lgPass').value);
+      if (h !== AUTH) { bad.textContent = 'Wrong username or password.'; return; }
+      try { (document.getElementById('lgKeep').checked ? localStorage : sessionStorage).setItem(KEY, AUTH); } catch (err) {}
+      document.getElementById('lgPass').value = '';
+      lock(false);
+    } catch (err) { bad.textContent = 'Login needs the secure (https) link of the site.'; }
+  });
+  document.getElementById('logoutBtn').addEventListener('click', () => {
+    try { localStorage.removeItem(KEY); sessionStorage.removeItem(KEY); } catch (e) {}
+    lock(true);
+  });
+
+  // Add to Home Screen
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('/sw.js').catch(() => {});
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const btn = document.getElementById('installBtn'), howto = document.getElementById('howto');
+  let promptEvt = null;
+  window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); promptEvt = e; if (!standalone) btn.hidden = false; });
+  window.addEventListener('appinstalled', () => { btn.hidden = true; });
+  if (!standalone && ios) btn.hidden = false;
+  btn.addEventListener('click', async () => {
+    if (promptEvt) { promptEvt.prompt(); const r = await promptEvt.userChoice; if (r.outcome === 'accepted') btn.hidden = true; promptEvt = null; return; }
+    document.getElementById('howtoText').textContent = ios
+      ? 'In Safari, tap the Share button (the square with an arrow ⬆), scroll down and tap "Add to Home Screen", then tap "Add".'
+      : 'Open the browser menu (⋮ at the top right) and tap "Add to Home screen" or "Install app".';
+    howto.hidden = false;
+  });
+  document.getElementById('howtoOk').addEventListener('click', () => { howto.hidden = true; });
+}
+</script>
 
 <script>
 /* PO reader: turns rows of cells (from PDF, photo, Excel, Word) into gate pass fields. No AI. */
